@@ -5,6 +5,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -12,6 +13,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -30,8 +33,13 @@ public final class PhantomStepsEvents {
    private static final double STEP_DISTANCE = 1.667;
    private static final int BASE_STEP_INTERVAL_TICKS = 8;
    private static final int STEP_INTERVAL_JITTER_TICKS = 1;
+   private static final int RETRY_MIN_TICKS = 2400;
+   private static final int RETRY_MAX_TICKS = 6000;
+   private static final int COMBAT_QUIET_TICKS = 200;
+   private static final double WARDEN_SUPPRESSION_RADIUS = 48.0;
    private static final Map<UUID, Long> NEXT_SEQUENCE_GAME_TIME = new HashMap<>();
    private static final Map<UUID, Deque<PhantomStepsEvents.PendingStep>> PENDING_STEPS = new HashMap<>();
+   private static final Map<ServerLevel, Long> NEXT_LEVEL_SEQUENCE_GAME_TIME = new WeakHashMap<>();
 
    private PhantomStepsEvents() {
    }
@@ -39,6 +47,11 @@ public final class PhantomStepsEvents {
    @SubscribeEvent
    public static void onLevelTick(Post event) {
       if (event.getLevel() instanceof ServerLevel level) {
+         if (PhantomStepsConfig.migrateLegacyFrequencyDefaults()) {
+            NEXT_SEQUENCE_GAME_TIME.clear();
+            NEXT_LEVEL_SEQUENCE_GAME_TIME.clear();
+         }
+
          long var6 = level.getGameTime();
 
          for (ServerPlayer player : level.players()) {
@@ -68,16 +81,63 @@ public final class PhantomStepsEvents {
       if (next == null) {
          scheduleNextSequence(id, gameTime, player.getRandom());
       } else if (gameTime >= next) {
-         startPhantomWalk(level, player, gameTime);
-         scheduleNextSequence(id, gameTime, player.getRandom());
+         Long sharedNext = NEXT_LEVEL_SEQUENCE_GAME_TIME.get(level);
+         if (sharedNext != null && gameTime < sharedNext) {
+            NEXT_SEQUENCE_GAME_TIME.put(id, sharedNext);
+            return;
+         }
+         if (isQuietMoment(level, player)) {
+            startPhantomWalk(level, player, gameTime);
+            scheduleNextSequence(id, gameTime, player.getRandom());
+            scheduleNextLevelSequence(level, gameTime, player.getRandom());
+         } else {
+            scheduleRetry(id, gameTime, player.getRandom());
+         }
       }
    }
 
    private static void scheduleNextSequence(UUID id, long gameTime, RandomSource random) {
+      NEXT_SEQUENCE_GAME_TIME.put(id, gameTime + randomSequenceDelay(random));
+   }
+
+   private static void scheduleNextLevelSequence(ServerLevel level, long gameTime, RandomSource random) {
+      NEXT_LEVEL_SEQUENCE_GAME_TIME.put(level, gameTime + randomSequenceDelay(random));
+   }
+
+   private static int randomSequenceDelay(RandomSource random) {
       int min = (Integer)PhantomStepsConfig.MIN_INTERVAL_TICKS.get();
       int max = Math.max(min, (Integer)PhantomStepsConfig.MAX_INTERVAL_TICKS.get());
-      int delay = min + random.nextInt(max - min + 1);
-      NEXT_SEQUENCE_GAME_TIME.put(id, gameTime + delay);
+      // Taking the longer of two independent samples keeps the full configured
+      // range while making near-minimum gaps uncommon and the event less rhythmic.
+      int delay = Math.max(randomInclusive(random, min, max), randomInclusive(random, min, max));
+      return delay;
+   }
+
+   private static void scheduleRetry(UUID id, long gameTime, RandomSource random) {
+      NEXT_SEQUENCE_GAME_TIME.put(id, gameTime + randomInclusive(random, RETRY_MIN_TICKS, RETRY_MAX_TICKS));
+   }
+
+   private static boolean isQuietMoment(ServerLevel level, ServerPlayer player) {
+      return !player.isSpectator()
+         && !player.isSleeping()
+         && player.containerMenu == player.inventoryMenu
+         && hasBeenOutOfCombat(player)
+         && !player.hasEffect(MobEffects.DARKNESS)
+         && level.getEntitiesOfClass(
+            Warden.class,
+            player.getBoundingBox().inflate(WARDEN_SUPPRESSION_RADIUS),
+            Warden::isAlive
+         ).isEmpty();
+   }
+
+   private static boolean hasBeenOutOfCombat(ServerPlayer player) {
+      int lastHurtTick = player.getLastHurtByMobTimestamp();
+      return lastHurtTick <= 0 || player.tickCount - lastHurtTick >= COMBAT_QUIET_TICKS;
+   }
+
+   private static int randomInclusive(RandomSource random, int min, int max) {
+      long range = (long)max - min + 1L;
+      return min + (int)Math.floorMod(random.nextLong(), range);
    }
 
    private static void startPhantomWalk(ServerLevel level, ServerPlayer player, long gameTime) {
@@ -89,7 +149,7 @@ public final class PhantomStepsEvents {
       double anchorX = player.getBlockX() + Math.cos(offsetAngle) * distance;
       double anchorZ = player.getBlockZ() + Math.sin(offsetAngle) * distance;
       int baseY = player.getBlockY();
-      int stepCount = 2 + random.nextInt(2);
+      int stepCount = MIN_STEPS_PER_SEQUENCE + random.nextInt(MAX_STEPS_PER_SEQUENCE - MIN_STEPS_PER_SEQUENCE + 1);
       double walkAngle = random.nextDouble() * Math.PI * 2.0;
       double dirX = Math.cos(walkAngle);
       double dirZ = Math.sin(walkAngle);
@@ -98,11 +158,11 @@ public final class PhantomStepsEvents {
 
       for (int i = 0; i < stepCount; i++) {
          if (i > 0) {
-            stepTime += 8 + random.nextInt(3) - 1;
+            stepTime += BASE_STEP_INTERVAL_TICKS + random.nextInt(STEP_INTERVAL_JITTER_TICKS * 2 + 1) - STEP_INTERVAL_JITTER_TICKS;
          }
 
-         int stepX = (int)Math.floor(anchorX + dirX * 1.667 * i);
-         int stepZ = (int)Math.floor(anchorZ + dirZ * 1.667 * i);
+         int stepX = (int)Math.floor(anchorX + dirX * STEP_DISTANCE * i);
+         int stepZ = (int)Math.floor(anchorZ + dirZ * STEP_DISTANCE * i);
          queue.addLast(new PhantomStepsEvents.PendingStep(level, stepTime, stepX, stepZ, baseY));
       }
    }
