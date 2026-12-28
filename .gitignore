@@ -3,6 +3,7 @@ build/
 out/
 run/
 runs/
+logs/
 repo/
 *.log
 *.class

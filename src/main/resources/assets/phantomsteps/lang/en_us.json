@@ -1,0 +1,6 @@
+{
+  "commands.phantomsteps.extra_step": "Players who will be followed: %s. Walk straight on for about 15 blocks, then stop.",
+  "commands.phantomsteps.footprints": "Footprints behind the player: %s",
+  "commands.phantomsteps.no_footprints": "No footprints. There has to be snow, sand or mud behind the player, and the player needs the mod.",
+  "commands.phantomsteps.switched_off": "This is switched off in the config: %s"
+}

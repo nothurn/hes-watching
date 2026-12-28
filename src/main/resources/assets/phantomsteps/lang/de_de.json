@@ -1,0 +1,6 @@
+{
+  "commands.phantomsteps.extra_step": "Spieler, denen gleich jemand folgt: %s. Etwa 15 Blöcke geradeaus gehen, dann stehen bleiben.",
+  "commands.phantomsteps.footprints": "Fußabdrücke hinter dem Spieler: %s",
+  "commands.phantomsteps.no_footprints": "Keine Fußabdrücke. Hinter dem Spieler muss Schnee, Sand oder Schlamm liegen, und der Spieler braucht die Mod.",
+  "commands.phantomsteps.switched_off": "Das ist in der Config ausgeschaltet: %s"
+}
